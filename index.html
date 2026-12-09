@@ -548,44 +548,96 @@ function closeOnline(){
 $('onl').onclick=openOnline;
 $('onlineback').onclick=closeOnline;
 
+let onlineShotTimer=null;
+function clearOnlineShotTimer(){if(onlineShotTimer){clearTimeout(onlineShotTimer);onlineShotTimer=null}}
+
 function onlineStart(code,room){
+  clearOnlineShotTimer();
   onlineMatch=true;onlineRoomCode=code;onlineSeenShot='';onlineAppliedResult='';onlineLastTurn='';
-  pi=sel[0];oi=(room.guest&&room.guest.team)||sel[1];mode=0;P=[];Q=[];pS=cS=n=0;
+  const isHost=room.host&&fbUser&&room.host.uid===fbUser.uid;
+  pi=isHost?Number(room.host.team??sel[0]):Number((room.guest&&room.guest.team)??sel[1]);
+  oi=isHost?Number((room.guest&&room.guest.team)??sel[1]):Number(room.host.team??sel[0]);
+  mode=0;P=[];Q=[];pS=cS=n=0;
   $('online').classList.add('hide');$('menu').classList.add('hide');$('end').classList.add('hide');
-  cpuShot=0;reset();syncOnlineGame(code,room);
+  cpuShot=0;reset();hud();syncOnlineGame(code,room);
 }
+
 function syncOnlineGame(code,room){
-  const g=room.game;if(!g||g.status!=='playing'||!fbUser)return;
+  const g=room.game;if(!g||!fbUser)return;
   onlineMatch=true;onlineRoomCode=code;onlineTurnUid=g.turnUid||'';
   const isHost=room.host&&room.host.uid===fbUser.uid;
-  pi=isHost?Number(room.host.team||sel[0]):Number(room.guest.team||sel[0]);
-  oi=isHost?Number(room.guest.team||sel[1]):Number(room.host.team||sel[1]);
-  pS=Number(isHost?g.hostScore:g.guestScore)||0;cS=Number(isHost?g.guestScore:g.hostScore)||0;n=Number(g.shots)||0;
+  pi=isHost?Number(room.host.team??sel[0]):Number((room.guest&&room.guest.team)??sel[0]);
+  oi=isHost?Number((room.guest&&room.guest.team)??sel[1]):Number(room.host.team??sel[1]);
+  pS=Number(isHost?g.hostScore:g.guestScore)||0;
+  cS=Number(isHost?g.guestScore:g.hostScore)||0;
+  n=Number(g.shots)||0;
   hud();
-  const shot=g.currentShot;
-  if(shot && shot.id!==onlineSeenShot && shot.shooterUid!==fbUser.uid){
-    onlineSeenShot=shot.id;receiveOnlineShot(shot);
-  }
+
   if(g.lastResult && g.lastResult.id!==onlineAppliedResult){
     onlineAppliedResult=g.lastResult.id;
-    toast((g.lastResult.goal?'⚽ GOL! ':'🧤 KURTARIŞ! ')+(g.lastResult.shooterUid===fbUser.uid?'Senin atışın':'Rakibin atışı'));
+    const iShot=g.lastResult.shooterUid===fbUser.uid;
+    toast((g.lastResult.goal?'⚽ GOL! ':'🧤 KURTARIŞ! ')+(iShot?'Senin atışın':'Rakibin atışı'));
   }
+
   if(g.status==='finished'){
-    onlineMatch=false;st='end';$('et').textContent=(g.hostScore===g.guestScore?'BERABERE!':((g.hostScore>g.guestScore)===(room.host.uid===fbUser.uid)?'KAZANDIN!':'KAYBETTİN'));
-    $('es').textContent='Skor: '+g.hostScore+' - '+g.guestScore;$('end').classList.remove('hide');return;
+    clearOnlineShotTimer();
+    onlineMatch=false;st='end';
+    const won=(g.hostScore>g.guestScore)===(room.host&&room.host.uid===fbUser.uid);
+    $('et').textContent=g.hostScore===g.guestScore?'BERABERE!':(won?'KAZANDIN!':'KAYBETTİN');
+    $('et').style.color=g.hostScore===g.guestScore?'#ffd60a':(won?'#c8ff2e':'#ff5a5a');
+    $('es').textContent='Skor: '+g.hostScore+' - '+g.guestScore;
+    $('end').classList.remove('hide');
+    return;
   }
-  if(!shot && g.turnUid===fbUser.uid && onlineLastTurn!==g.turnUid+':'+g.shots){
-    onlineLastTurn=g.turnUid+':'+g.shots;cpuShot=0;reset();$('hint').textContent='SENİN ATIŞ SIRAN! Basılı tut, nişan al ve bırak.';
-  }else if(g.turnUid!==fbUser.uid && (!shot || shot.shooterUid===fbUser.uid)){
-    st='waiting';$('hint').textContent='Rakibin atışı bekleniyor...';$('pw').style.display='none';$('rt').style.display='none';
+
+  const shot=g.currentShot;
+  if(shot && shot.id && shot.shooterUid!==fbUser.uid && shot.id!==onlineSeenShot){
+    onlineSeenShot=shot.id;
+    receiveOnlineShot(shot);
+    return;
+  }
+
+  const turnKey=(g.turnUid||'')+':'+(g.shots||0);
+  if(!shot && g.turnUid===fbUser.uid && onlineLastTurn!==turnKey){
+    onlineLastTurn=turnKey;
+    clearOnlineShotTimer();
+    cpuShot=0;
+    reset();
+    hud();
+    st='aim';
+    msg('ŞUT SIRASI SENDE!','#c8ff2e');
+    setTimeout(()=>{if(st==='aim'&&!kick&&!fly)msg('')},1200);
+    $('hint').textContent='SENİN ATIŞ SIRAN! Ekrana basılı tut, nişan al ve bırak.';
+  }else if(g.turnUid!==fbUser.uid && (!shot || shot.shooterUid===fbUser.uid) && !fly && !kick){
+    st='waiting';
+    $('pw').style.display='none';$('rt').style.display='none';
+    if(onlineLastTurn!==turnKey){
+      onlineLastTurn=turnKey;
+      reset();hud();st='waiting';
+      msg('RAKİP VURUYOR...','#6ec1ff');
+      $('hint').textContent='Rakibin şut çekmesi bekleniyor...';
+    }
   }
 }
+
 function receiveOnlineShot(shot){
+  clearOnlineShotTimer();
   $('online').classList.add('hide');$('menu').classList.add('hide');$('end').classList.add('hide');
-  reset();cpuShot=1;st='gk';msg('KALECİSİN!','#6ec1ff');
-  $('hint').textContent='Rakibin şutunu bekle! Parmağını sağa-sola veya yukarı kaydırarak kurtarış yap.';
-  kick={t:0,tx:shot.tx,ty:shot.ty,pw:shot.pw,done:0};
+  reset();
+  hud();
+  cpuShot=1;
+  kd=null;pend=null;kick=null;fly=0;res=0;goal=0;
+  setKit(TEAMS[oi][1],TEAMS[oi][2]);
+  st='gk';
+  msg('KALECİSİN!','#6ec1ff');
+  $('hint').textContent='Rakip geliyor! Parmağını sağa-sola veya yukarı kaydırarak kurtarış yap.';
+  onlineShotTimer=setTimeout(()=>{
+    msg('');
+    kick={t:0,tx:Number(shot.tx)||0,ty:Number(shot.ty)||1,pw:Number(shot.pw)||.65,done:0};
+    st='kick';
+  },450);
 }
+
 async function publishOnlineResult(result){
   if(!onlineMatch||!activeRoomRef||!fbUser)return;
   const shotId=onlineSeenShot;
@@ -739,15 +791,17 @@ ev(r,x,y);if(r=='save'){const hq=pts.find(q=>Math.hypot(x-q[0].x,y-q[0].y)<q[1])
 else if(r=='post'||r=='bar'){bv.z=Math.abs(bv.z)*.45;bv.y+=1;bv.x*=-.3;p.z=.2;thump(500,.25);msg(r=='post'?'DİREK!':'ÇERÇEVE!','#ffd60a')}
 else if(r=='goal'){goal=1;cheerT=3.2;rippleNet(x,y);bv.multiplyScalar(.4);cheer();msg(cpuShot?'GOL YEDİN':'GOOOL!',cpuShot?'#ff7a7a':'#c8ff2e');$('hud').classList.remove('goal-flash');void $('hud').offsetWidth;$('hud').classList.add('goal-flash')}
 else msg('DIŞARI!','#ff5a5a');
-setTimeout(()=>{if(onlineMatch){if(cpuShot)publishOnlineResult(r);else{$('hint').textContent='Rakibin kurtarışı bekleniyor...';st='waiting'}return}if(cpuShot){Q.push(r=='goal');cS+=r=='goal';hud();next();return}P.push(r=='goal');pS+=r=='goal';hud();startCpu()},1700)}
+setTimeout(()=>{if(onlineMatch){if(cpuShot){publishOnlineResult(r)}else{msg('');$('hint').textContent='Rakibin kurtarışı bekleniyor...';st='waiting'}return}if(cpuShot){Q.push(r=='goal');cS+=r=='goal';hud();next();return}P.push(r=='goal');pS+=r=='goal';hud();startCpu()},1700)}
 function startKick(a,b,w){
  if(onlineMatch){
    if(!fbUser||onlineTurnUid!==fbUser.uid){toast('Atış sırası sende değil.');return}
    const id=fbUser.uid+'_'+Date.now()+'_'+Math.random().toString(36).slice(2,7);
-   activeRoomRef.child('game/currentShot').set({id,shooterUid:fbUser.uid,tx:a,ty:b,pw:w});
    onlineSeenShot=id;
+   msg('');
+   $('hint').textContent='Şut gönderildi, kalecinin kurtarışı bekleniyor...';
+   activeRoomRef.child('game/currentShot').set({id,shooterUid:fbUser.uid,tx:a,ty:b,pw:w});
  }
- kick={t:0,tx:a,ty:b,pw:w,done:0};st='kick';$('hint').textContent=''
+ kick={t:0,tx:a,ty:b,pw:w,done:0};st='kick';if(!onlineMatch)$('hint').textContent=''
 }
 function startCpu(){whistle();cpuShot=1;kd=null;pend=null;kick=null;st='gk';fly=0;res=0;goal=0;bv.set(0,0,0);bm.position.set(0,.13,11);bm.rotation.set(0,0,0);K.position.set(0,0,.3);K.rotation.set(0,0,0);setKit(TEAMS[oi][1],TEAMS[oi][2]);tor.material.color.set(0x1fb85a);Pl.position.set(-1.1,0,13.9);legL.rotation.x=legR.rotation.x=0;msg('Kalecisin!','#6ec1ff');$('hint').textContent='Kaleciyi kaydır: yana = köşe, yukarı = orta, daha yukarı = üst köşe. Ortaya gelen toplar için de yukarı kaydır.';
 const tx=(Math.random()*2-1)*3.2,ty=.3+Math.random()*1.9,show=Q.length%3==0;
