@@ -51,12 +51,15 @@ button:focus-visible,select:focus-visible{outline:3px solid #fff;outline-offset:
 <div class="ov hide" id="online">
   <h1>🌐 ONLINE MERKEZİ</h1>
   <div class="pk" style="text-align:center">Arkadaşınla penaltı maçı veya online lig</div>
-  <button id="mkroom">➕ Oda oluştur</button>
-  <div class="pk">Oda koduyla katıl</div>
-  <input id="roomcode" maxlength="6" placeholder="6 haneli oda kodu" autocomplete="off"
+  <button id="randommatch">🎯 Rastgele rakip bul</button>
+  <button id="cancelqueue" class="hide" style="background:#b83245;color:white">Aramayı iptal et</button>
+  <div id="matchstatus" class="pk" style="text-align:center;color:#c8ff2e;font-size:19px">Rakip bulmak için butona bas.</div>
+  <button id="mkroom" style="display:none">➕ Oda oluştur</button>
+  <div class="pk" style="display:none">Oda koduyla katıl</div>
+  <input id="roomcode" maxlength="6" style="display:none" placeholder="6 haneli oda kodu" autocomplete="off"
     style="font:inherit;font-size:24px;text-align:center;letter-spacing:5px;text-transform:uppercase;width:min(320px,90%);padding:12px;border-radius:10px;background:#0e1630;color:white;border:2px solid #ffffff44">
-  <button id="joinroom" style="background:#18255a;color:white">Odaya katıl</button>
-  <button id="league" style="background:#18255a;color:white">🏆 Online Lig</button>
+  <button id="joinroom" style="display:none">Odaya katıl</button>
+  <button id="league" style="background:#18255a;color:white">🏆 Ligim ve Profilim</button>
   <div id="onlinestatus" class="pk" style="text-align:center;color:#c8ff2e;font-size:19px"></div>
   <button id="startroom" class="hide">⚽ Maçı başlat</button>
   <div class="pk" style="font-size:16px;opacity:.8">Firebase bağlantısı: anonim oyuncu girişi ve gerçek oda oluşturma/katılma. Bu aşama oda lobisini kurar; karşılıklı maç senkronizasyonu sonraki aşamadır.</div>
@@ -64,12 +67,13 @@ button:focus-visible,select:focus-visible{outline:3px solid #fff;outline-offset:
 </div>
 
 <div class="ov hide" id="leaguepanel">
-  <h1>🏆 8 KİŞİLİK ONLINE TURNUVA</h1>
+  <h1>🏆 PENALTI LİGİ</h1>
+  <div id="leagueprofile" class="pk" style="text-align:center;line-height:1.6"></div>
   <div class="pk" style="text-align:center">Bir turnuva oluştur veya oda koduyla katıl</div>
-  <button id="createleague">➕ Turnuva oluştur</button>
-  <input id="leaguecode" maxlength="6" placeholder="6 karakterli turnuva kodu" autocomplete="off" style="font:inherit;font-size:24px;text-align:center;letter-spacing:5px;text-transform:uppercase;width:min(320px,90%);padding:12px;border-radius:10px;background:#0e1630;color:white;border:2px solid #ffffff44">
-  <button id="joinleague" style="background:#18255a;color:white">Turnuvaya katıl</button>
-  <div id="leaguestatus" class="pk" style="text-align:center;color:#c8ff2e;font-size:18px"></div>
+  <button id="createleague" style="display:none">➕ Turnuva oluştur</button>
+  <input id="leaguecode" maxlength="6" style="display:none" placeholder="6 karakterli turnuva kodu" autocomplete="off" style="font:inherit;font-size:24px;text-align:center;letter-spacing:5px;text-transform:uppercase;width:min(320px,90%);padding:12px;border-radius:10px;background:#0e1630;color:white;border:2px solid #ffffff44">
+  <button id="joinleague" style="display:none">Turnuvaya katıl</button>
+  <div id="leaguestatus" class="pk" style="display:none"></div>
   <button id="leagueback" style="background:#30394f;color:white">← Online merkeze dön</button>
 </div>
 <div class="ov hide" id="end"><h1 id="et"></h1><div id="es" style="font-size:26px"></div><button id="nx" class="hide">Sonraki tur</button><button id="again">Menüye dön</button></div>
@@ -410,6 +414,106 @@ function stopRoomListener(){
   if (activeRoomRef && roomListener) activeRoomRef.off('value',roomListener);
   roomListener=null;
 }
+
+const LEAGUE_THRESHOLDS=[0,9,21,36,54,75,99,126,156,189];
+function leagueForPoints(points){
+  let league=10;
+  for(let i=0;i<LEAGUE_THRESHOLDS.length;i++)if(points>=LEAGUE_THRESHOLDS[i])league=10-i;
+  return league;
+}
+function stopMatchmaking(){
+  if(queueListener&&fbDb)fbDb.ref('matchmaking/queue').off('value',queueListener);
+  if(matchPointerListener&&fbDb&&queueUid)fbDb.ref('matchmaking/matches/'+queueUid).off('value',matchPointerListener);
+  queueListener=null;matchPointerListener=null;queueActive=false;
+  $('cancelqueue').classList.add('hide');$('randommatch').disabled=false;
+}
+function shortHash(v){let h=2166136261;for(let i=0;i<v.length;i++){h^=v.charCodeAt(i);h=Math.imul(h,16777619)}return (h>>>0).toString(36).toUpperCase()}
+async function beginRandomMatch(){
+  const btn=$('randommatch');btn.disabled=true;
+  try{
+    const user=await ensureOnlineLogin();queueUid=user.uid;queueActive=true;
+    $('matchstatus').textContent='Rakip aranıyor... Bu ekranı açık tut.';
+    $('cancelqueue').classList.remove('hide');
+    const myEntry={uid:user.uid,name:'Oyuncu',team:sel[0],createdAt:firebase.database.ServerValue.TIMESTAMP,clientTime:Date.now()};
+    await fbDb.ref('matchmaking/queue/'+user.uid).set(myEntry);
+    matchPointerListener=snap=>{
+      const v=snap.val();if(!v||!v.code)return;
+      stopMatchmaking();
+      $('matchstatus').textContent='Rakip bulundu! Maç hazırlanıyor...';
+      fbDb.ref('matchmaking/queue/'+user.uid).remove().catch(()=>{});
+      watchRoom(v.code);
+      $('online').classList.add('hide');
+    };
+    fbDb.ref('matchmaking/matches/'+user.uid).on('value',matchPointerListener);
+    queueListener=async snap=>{
+      if(!queueActive||queueLock)return;
+      const entries=Object.values(snap.val()||{}).filter(x=>x&&x.uid&&x.uid!==user.uid).sort((a,b)=>(a.clientTime||0)-(b.clientTime||0));
+      if(!entries.length)return;
+      const other=entries[0],uids=[user.uid,other.uid].sort(),pair=uids.join('|');
+      const code='AUTO'+shortHash(pair+'|'+Math.min(myEntry.clientTime,other.clientTime));
+      queueLock=true;
+      try{
+        const mine={uid:user.uid,name:'Oyuncu',team:sel[0],clientTime:myEntry.clientTime};
+        const theirs={uid:other.uid,name:other.name||'Oyuncu',team:Number(other.team)||0,clientTime:other.clientTime};
+        const host=uids[0]===user.uid?mine:theirs,guest=uids[0]===user.uid?theirs:mine;
+        const roomRef=fbDb.ref('rooms/'+code);
+        await roomRef.transaction(current=>current||{
+          host:{uid:host.uid,name:host.name,team:host.team},
+          guest:{uid:guest.uid,name:guest.name,team:guest.team},
+          status:'waiting',createdAt:firebase.database.ServerValue.TIMESTAMP,matchType:'random'
+        },{applyLocally:false});
+        await Promise.all([
+          fbDb.ref('matchmaking/matches/'+user.uid).set({code,opponent:other.uid}),
+          fbDb.ref('matchmaking/matches/'+other.uid).set({code,opponent:user.uid}),
+          fbDb.ref('matchmaking/queue/'+user.uid).remove(),
+          fbDb.ref('matchmaking/queue/'+other.uid).remove()
+        ]);
+      }catch(e){queueLock=false;showOnlineError(e)}
+    };
+    fbDb.ref('matchmaking/queue').on('value',queueListener,showOnlineError);
+  }catch(e){stopMatchmaking();showOnlineError(e);$('matchstatus').textContent=e.message||'Eşleşme başlatılamadı.'}
+}
+$('randommatch').onclick=beginRandomMatch;
+$('cancelqueue').onclick=async()=>{
+  const uid=queueUid;stopMatchmaking();
+  if(uid&&fbDb)await fbDb.ref('matchmaking/queue/'+uid).remove().catch(()=>{});
+  $('matchstatus').textContent='Rakip arama iptal edildi.';
+};
+async function showLeagueProfile(){
+  const panel=$('leaguepanel');$('online').classList.add('hide');panel.classList.remove('hide');
+  $('leagueprofile').textContent='Profil yükleniyor...';
+  try{
+    const u=await ensureOnlineLogin(),ref=fbDb.ref('playerProfiles/'+u.uid),snap=await ref.get();
+    const p=Object.assign({points:0,wins:0,losses:0,matches:0,goals:0,saves:0,bestLeague:10},snap.val()||{});
+    const league=leagueForPoints(p.points);
+    $('leagueprofile').innerHTML='<div style="font-size:30px;color:#c8ff2e">LİG '+league+'</div>'+
+      '<div style="font-size:24px">⭐ '+p.points+' / '+(LEAGUE_THRESHOLDS[10-league+1]||189)+' puan</div>'+
+      '<div>Maç: '+p.matches+'　 Galibiyet: '+p.wins+'　 Mağlubiyet: '+p.losses+'</div>'+
+      '<div>Atılan gol: '+p.goals+'　 Kurtarış: '+p.saves+'</div>'+
+      '<div>En yüksek lig: '+p.bestLeague+'</div>'+
+      (league===1?'<div style="color:#ffd24a;font-size:24px">👑 ALTIN TAÇ ÖDÜLÜ KAZANILDI!</div>':'<div>1. Lig ödülü: 👑 Altın Taç</div>');
+  }catch(e){$('leagueprofile').textContent=e.message||'Profil yüklenemedi.'}
+}
+async function applyLeagueResult(room,g){
+  if(!activeRoomRef||!fbUser||g.leagueApplied)return;
+  const claim=await activeRoomRef.child('game/leagueApplied').transaction(v=>v?undefined:true,{applyLocally:false});
+  if(!claim.committed)return;
+  const hostWin=g.hostScore>g.guestScore,guestWin=g.guestScore>g.hostScore;
+  const entries=[
+    {uid:g.hostUid,win:hostWin,goals:g.hostScore,saves:5-g.guestScore},
+    {uid:g.guestUid,win:guestWin,goals:g.guestScore,saves:5-g.hostScore}
+  ];
+  await Promise.all(entries.map(x=>fbDb.ref('playerProfiles/'+x.uid).transaction(p=>{
+    p=p||{points:0,wins:0,losses:0,matches:0,goals:0,saves:0,bestLeague:10};
+    p.matches=(p.matches||0)+1;p.goals=(p.goals||0)+x.goals;p.saves=(p.saves||0)+Math.max(0,x.saves);
+    if(x.win){p.wins=(p.wins||0)+1;p.points=(p.points||0)+3}
+    else if(!hostWin&&!guestWin){p.draws=(p.draws||0)+1}
+    else p.losses=(p.losses||0)+1;
+    const league=leagueForPoints(p.points||0);p.league=league;p.bestLeague=Math.min(p.bestLeague||10,league);
+    if(league===1)p.crown=true;
+    return p;
+  },{applyLocally:false})));
+}
 function openOnline(){
   $('menu').classList.add('hide');
   $('online').classList.remove('hide');
@@ -503,6 +607,12 @@ function watchRoom(code){
     $('onlinestatus').innerHTML='<b style="font-size:24px">ODA: '+code+'</b><br>1. Oyuncu: '+hostName+'<br>2. Oyuncu: '+guestName+'<br><br>'+(room.guest?'İki oyuncu da odada!':'Arkadaşının katılması bekleniyor...')+(game&&game.status==='playing'?'<br><b>SKOR: '+game.hostScore+' - '+game.guestScore+'</b><br>Atış: '+game.shots+'/10':'');
     $('startroom').classList.toggle('hide',!(room.guest && fbUser && room.host && room.host.uid===fbUser.uid && (!game || game.status!=='playing')));
     if(game && game.status==='playing') syncOnlineGame(code,room);
+    if(room.host&&room.guest&&!game){
+      activeRoomRef.child('game').transaction(g=>g||{
+        status:'playing',hostUid:room.host.uid,guestUid:room.guest.uid,
+        turnUid:room.host.uid,hostScore:0,guestScore:0,shots:0,currentShot:null,lastResult:null
+      },{applyLocally:false});
+    }
   };
   activeRoomRef.on('value',roomListener,showOnlineError);
 }
@@ -586,7 +696,7 @@ function renderLeague(code,data){
   $('leaguestatus').innerHTML=html;
 }
 function watchLeague(code){stopLeagueWatch();activeLeagueCode=code;activeLeagueRef=fbDb.ref('leagues/'+code);leagueListener=snap=>{if(!snap.exists()){$('leaguestatus').textContent='Turnuva bulunamadı.';return}renderLeague(code,snap.val())};activeLeagueRef.on('value',leagueListener,err=>{$('leaguestatus').textContent=err.message||'Turnuva bağlantı hatası.'});}
-$('league').onclick=()=>{$('online').classList.add('hide');$('leaguepanel').classList.remove('hide');$('leaguestatus').textContent='Firebase bağlantısı hazırlanıyor...';ensureOnlineLogin().then(()=>$('leaguestatus').textContent='Bağlandın! Turnuva oluşturabilir veya kodla katılabilirsin.').catch(e=>$('leaguestatus').textContent=e.message)};
+$('league').onclick=showLeagueProfile;
 $('leagueback').onclick=()=>{stopLeagueWatch();$('leaguepanel').classList.add('hide');$('online').classList.remove('hide')};
 $('createleague').onclick=async()=>{const b=$('createleague');b.disabled=true;try{const u=await ensureOnlineLogin();let code='',ok=false;for(let i=0;i<8&&!ok;i++){code=leagueCode();const ref=fbDb.ref('leagues/'+code);const snap=await ref.get();if(snap.exists())continue;const players={};players[u.uid]={uid:u.uid,name:'Oyuncu 1',team:sel[0],joinedAt:firebase.database.ServerValue.TIMESTAMP};await ref.set({hostUid:u.uid,status:'waiting',players,createdAt:firebase.database.ServerValue.TIMESTAMP});ok=true}if(!ok)throw new Error('Turnuva kodu oluşturulamadı.');$('leaguecode').value=code;watchLeague(code);toast('Turnuva oluşturuldu: '+code)}catch(e){$('leaguestatus').textContent=e.message||'Hata oluştu.'}finally{b.disabled=false}};
 $('joinleague').onclick=async()=>{const code=$('leaguecode').value.trim().toUpperCase();if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){$('leaguestatus').textContent='6 karakterli geçerli kod gir.';return}const b=$('joinleague');b.disabled=true;try{const u=await ensureOnlineLogin(),ref=fbDb.ref('leagues/'+code);let joined=false;await ref.transaction(data=>{if(!data||!data.players)return;const players=data.players||{};if(players[u.uid]){joined=true;return data}if(Object.keys(players).length>=8)return;players[u.uid]={uid:u.uid,name:'Oyuncu '+(Object.keys(players).length+1),team:sel[0],joinedAt:Date.now()};data.players=players;if(Object.keys(players).length===8){const list=Object.values(players).map(x=>x.name);for(let i=list.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]]}data.bracket=Array.from({length:4},(_,i)=>[list[i*2],list[i*2+1]]);data.status='bracket_ready'}joined=true;return data},{applyLocally:false});const snap=await ref.get();if(!snap.exists())throw new Error('Turnuva bulunamadı.');if(Object.keys(snap.val().players||{}).length>=8&&!snap.val().players[u.uid])throw new Error('Turnuva dolu.');watchLeague(code)}catch(e){$('leaguestatus').textContent=e.message||'Katılım başarısız.'}finally{b.disabled=false}};
