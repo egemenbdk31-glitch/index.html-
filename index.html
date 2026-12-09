@@ -621,6 +621,22 @@ function syncOnlineGame(code,room){
       st='waiting';
     }
   }
+
+  if(st==='waiting' && !onlineShotTimer){
+    onlineShotTimer=setTimeout(()=>{
+      onlineShotTimer=null;
+      if(!onlineMatch || st!=='waiting' || !activeRoomRef || !fbUser) return;
+      activeRoomRef.child('game').transaction(cur=>{
+        if(!cur || cur.status==='finished') return cur;
+        cur.shots=(cur.shots||0)+1;
+        cur.currentShot=null;
+        if(cur.shots>=10 && cur.hostScore!==cur.guestScore) cur.status='finished';
+        else if(cur.shots>=14) cur.status='finished';
+        else cur.turnUid=cur.turnUid===cur.hostUid?cur.guestUid:cur.hostUid;
+        return cur;
+      },null,false);
+    },4500);
+  }
 }
 
 function receiveOnlineShot(shot){
