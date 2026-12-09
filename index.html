@@ -568,8 +568,9 @@ function syncOnlineGame(code,room){
   const isHost=room.host&&room.host.uid===fbUser.uid;
   pi=isHost?Number(room.host.team??sel[0]):Number((room.guest&&room.guest.team)??sel[0]);
   oi=isHost?Number((room.guest&&room.guest.team)??sel[1]):Number(room.host.team??sel[1]);
-  pS=Number(isHost?g.hostScore:g.guestScore)||0;
-  cS=Number(isHost?g.guestScore:g.hostScore)||0;
+  const myScore=Number(isHost?g.hostScore:g.guestScore)||0;
+  const oppScore=Number(isHost?g.guestScore:g.hostScore)||0;
+  pS=myScore;cS=oppScore;
   n=Number(g.shots)||0;
   hud();
 
@@ -579,13 +580,13 @@ function syncOnlineGame(code,room){
     toast((g.lastResult.goal?'⚽ GOL! ':'🧤 KURTARIŞ! ')+(iShot?'Senin atışın':'Rakibin atışı'));
   }
 
-  if(g.status==='finished'){
+  if(g.status==='finished' || (Number(g.shots)>=10 && g.hostScore!==g.guestScore)){
     clearOnlineShotTimer();
-    onlineMatch=false;st='end';
-    const won=(g.hostScore>g.guestScore)===(room.host&&room.host.uid===fbUser.uid);
-    $('et').textContent=g.hostScore===g.guestScore?'BERABERE!':(won?'KAZANDIN!':'KAYBETTİN');
-    $('et').style.color=g.hostScore===g.guestScore?'#ffd60a':(won?'#c8ff2e':'#ff5a5a');
-    $('es').textContent='Skor: '+g.hostScore+' - '+g.guestScore;
+    onlineMatch=false;st='end';fly=0;kick=null;
+    const won=myScore>oppScore;
+    $('et').textContent=myScore===oppScore?'BERABERE!':(won?'KAZANDIN!':'KAYBETTİN');
+    $('et').style.color=myScore===oppScore?'#ffd60a':(won?'#c8ff2e':'#ff5a5a');
+    $('es').textContent=(room.host&&room.host.name||'Oyuncu 1')+' '+g.hostScore+' – '+g.guestScore+' '+(room.guest&&room.guest.name||'Oyuncu 2');
     $('end').classList.remove('hide');
     return;
   }
@@ -599,6 +600,7 @@ function syncOnlineGame(code,room){
 
   const turnKey=(g.turnUid||'')+':'+(g.shots||0);
   if(!shot && g.turnUid===fbUser.uid && onlineLastTurn!==turnKey){
+    if(fly || kick) return;
     onlineLastTurn=turnKey;
     clearOnlineShotTimer();
     cpuShot=0;
@@ -650,7 +652,7 @@ async function publishOnlineResult(result){
       g.shots=(g.shots||0)+1;g.lastResolvedId=shotId;
       g.lastResult={id:shotId,shooterUid:g.currentShot.shooterUid,goal:goalMade,result};
       g.currentShot=null;
-      if(g.shots>=10)g.status='finished';
+      if(g.shots>=10 && g.hostScore!==g.guestScore)g.status='finished'; else if(g.shots>=14)g.status='finished';
       else g.turnUid=g.turnUid===g.hostUid?g.guestUid:g.hostUid;
       return g;
     },null,false);
@@ -791,7 +793,7 @@ ev(r,x,y);if(r=='save'){const hq=pts.find(q=>Math.hypot(x-q[0].x,y-q[0].y)<q[1])
 else if(r=='post'||r=='bar'){bv.z=Math.abs(bv.z)*.45;bv.y+=1;bv.x*=-.3;p.z=.2;thump(500,.25);msg(r=='post'?'DİREK!':'ÇERÇEVE!','#ffd60a')}
 else if(r=='goal'){goal=1;cheerT=3.2;rippleNet(x,y);bv.multiplyScalar(.4);cheer();msg(cpuShot?'GOL YEDİN':'GOOOL!',cpuShot?'#ff7a7a':'#c8ff2e');$('hud').classList.remove('goal-flash');void $('hud').offsetWidth;$('hud').classList.add('goal-flash')}
 else msg('DIŞARI!','#ff5a5a');
-setTimeout(()=>{if(onlineMatch){if(cpuShot){publishOnlineResult(r)}else{msg('');$('hint').textContent='Rakibin kurtarışı bekleniyor...';st='waiting'}return}if(cpuShot){Q.push(r=='goal');cS+=r=='goal';hud();next();return}P.push(r=='goal');pS+=r=='goal';hud();startCpu()},1700)}
+setTimeout(()=>{if(onlineMatch){if(cpuShot){publishOnlineResult(r)}else{msg('');$('hint').textContent='Rakibin sonucu işleniyor...';st='waiting'}return}if(cpuShot){Q.push(r=='goal');cS+=r=='goal';hud();next();return}P.push(r=='goal');pS+=r=='goal';hud();startCpu()},1500)}
 function startKick(a,b,w){
  if(onlineMatch){
    if(!fbUser||onlineTurnUid!==fbUser.uid){toast('Atış sırası sende değil.');return}
@@ -817,7 +819,7 @@ ach();if(mode&&w&&rd2==3){startCup();setTimeout(()=>$('end').classList.remove('h
 function step(dt){
 updateNet(dt);
 for(let i=dst.length-1;i>=0;i--){const m=dst[i],v=m.userData.v;m.position.x+=v[0]*dt;m.position.y+=v[1]*dt;m.position.z+=v[2]*dt;v[1]-=3*dt;m.material.opacity-=dt*1.1;if(m.material.opacity<=0){S.remove(m);dst.splice(i,1)}}
-if(kick){kick.t+=dt;const t=kick.t;Pl.position.z=13.9-1.7*Math.min(1,t/.34)-Math.min(.6,Math.max(0,t-.34)*1.5);Pl.rotation.x=-.22*Math.min(1,t/.3);const PA=Pl.userData.arms;if(PA&&t<.3){PA[0].rotation.x=-Math.sin(t*24)*.7;PA[1].rotation.x=Math.sin(t*24)*.7}legL.rotation.x=t<.3?Math.sin(t*24)*.7:0;legR.rotation.x=t<.18?-.9*t/.18:-.9+2.2*Math.min(1,(t-.18)/.12);if(t>.3&&!kick.done){kick.done=1;if(!(onlineMatch&&!cpuShot))shoot(kick.tx,kick.ty,kick.pw,cpuShot)}if(t>1)kick=null}
+if(kick){kick.t+=dt;const t=kick.t;Pl.position.z=13.9-1.7*Math.min(1,t/.34)-Math.min(.6,Math.max(0,t-.34)*1.5);Pl.rotation.x=-.22*Math.min(1,t/.3);const PA=Pl.userData.arms;if(PA&&t<.3){PA[0].rotation.x=-Math.sin(t*24)*.7;PA[1].rotation.x=Math.sin(t*24)*.7}legL.rotation.x=t<.3?Math.sin(t*24)*.7:0;legR.rotation.x=t<.18?-.9*t/.18:-.9+2.2*Math.min(1,(t-.18)/.12);if(t>.3&&!kick.done){kick.done=1;shoot(kick.tx,kick.ty,kick.pw,cpuShot)}if(t>1)kick=null}
 if(kd){kd.t+=dt;const u=Math.min(1,Math.max(0,(kd.t-.14)/.42)),s0=u*u*(3-2*u),rc=Math.min(1,Math.max(0,(kd.t-1.3)/.7)),s=s0*(1-rc*rc*(3-2*rc));const f=kd.side?(kd.hi?.95:kd.mid?1.2:1.45)*s:0,cx=kd.tx*s,cy=1+(kd.ty-1)*s;K.rotation.z=-kd.side*f;K.position.x=cx-kd.side*Math.sin(f);K.position.y=(kd.side?cy-Math.cos(f):((kd.hi||kd.mid)?cy-1:0));const pr=Math.min(1,kd.t/.18)*(1-Math.min(1,s0*3));K.scale.y=((!kd.side&&!kd.hi&&!kd.mid)?1-.4*s:1)-.08*pr;const L=K.userData.legs;if(L){L[0].rotation.set(.1+.6*s,0,-.24-.2*s);L[1].rotation.set(.1-.6*s,0,.24+.2*s)}kd.e=s0;const A=K.userData.arms,tg=(kd.side||kd.hi)?2.8:1.3;if(A)A.forEach((a,i)=>{a.rotation.z=(i?1:-1)*(.75+(tg-.75)*s);a.userData.el.rotation.x=-.9*(1-s)});if(s>.85&&kd.side&&!kd.dust){kd.dust=1;puff(K.position.x)}}
 if(!fly)return;if(held){K.updateMatrixWorld(true);const A=K.userData.arms,h0=A[0].userData.el.localToWorld(new THREE.Vector3(0,-.3,0)),h1=A[1].userData.el.localToWorld(new THREE.Vector3(0,-.3,0));bm.position.set((h0.x+h1.x)/2,(h0.y+h1.y)/2,Math.max(.1,(h0.z+h1.z)/2)+.12);return}const p=bm.position;bv.y-=9.81*dt;bv.multiplyScalar(1-.05*dt);p.addScaledVector(bv,dt);bm.rotation.x-=bv.z*dt*2;bm.rotation.z+=bv.x*dt*2;
 if(p.y<.13){p.y=.13;bv.y*=-.55;bv.x*=.92;bv.z*=.92}
