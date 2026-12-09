@@ -381,6 +381,7 @@ let fbAuth=null, fbDb=null, fbUser=null, activeRoomRef=null, roomListener=null;
 let onlineReady=false;
 let queueUid=null, queueListener=null, matchPointerListener=null, queueActive=false, queueLock=false;
 let onlineMatch=false, onlineRoomCode='', onlineTurnUid='', onlineSeenShot='', onlineAppliedResult='', onlineLastTurn='';
+let onlineShotTimer=null;
 
 try {
   if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
@@ -389,14 +390,14 @@ try {
   fbAuth.onAuthStateChanged(user => {
     fbUser=user || null;
     onlineReady=!!user;
-    if (user && $('onlinestatus')) $('onlinestatus').textContent='Online bağlantı hazır. Rakip bulmak için Rastgele rakip bul butonuna bas.';
+    if (user && $('onlinestatus')) $('onlinestatus').textContent='Online bağlantı hazır.';
   });
 } catch(err) {
   console.error('Firebase başlatılamadı:', err);
 }
 
 async function ensureOnlineLogin(){
-  if (!fbAuth || !fbDb) throw new Error('Firebase SDK yüklenemedi. İnternet bağlantını kontrol et.');
+  if (!fbAuth || !fbDb) throw new Error('Firebase SDK yüklenemedi.');
   if (fbAuth.currentUser) { fbUser=fbAuth.currentUser; return fbUser; }
   const result=await fbAuth.signInAnonymously();
   fbUser=result.user;
@@ -405,15 +406,18 @@ async function ensureOnlineLogin(){
 }
 function showOnlineError(err){
   console.error(err);
-  let msg='Bağlantı kurulamadı.';
-  if (err && err.code==='PERMISSION_DENIED') msg='Firebase izin vermedi. Realtime Database kuralları henüz ayarlanmadı.';
-  else if (err && /network|offline/i.test(err.message||'')) msg='İnternet bağlantısı kurulamadı.';
-  else if (err && err.message) msg=err.message;
-  $('onlinestatus').textContent=msg;
+  let m='Bağlantı kurulamadı.';
+  if (err && err.code==='PERMISSION_DENIED') m='Firebase izin vermedi.';
+  else if (err && /network|offline/i.test(err.message||'')) m='İnternet bağlantısı yok.';
+  else if (err && err.message) m=err.message;
+  if ($('onlinestatus')) $('onlinestatus').textContent=m;
 }
 function stopRoomListener(){
   if (activeRoomRef && roomListener) activeRoomRef.off('value',roomListener);
   roomListener=null;
+}
+function clearOnlineShotTimer(){
+  if(onlineShotTimer){clearTimeout(onlineShotTimer);onlineShotTimer=null;}
 }
 
 const LEAGUE_THRESHOLDS=[0,9,21,36,54,75,99,126,156,189];
@@ -433,7 +437,7 @@ async function beginRandomMatch(){
   const btn=$('randommatch');btn.disabled=true;
   try{
     const user=await ensureOnlineLogin();queueUid=user.uid;queueActive=true;queueLock=false;
-    $('matchstatus').textContent='Gerçek rakip aranıyor... Bu ekranı açık tut.';
+    $('matchstatus').textContent='Gerçek rakip aranıyor...';
     $('cancelqueue').classList.remove('hide');
     await fbDb.ref('matchmaking/matches/'+user.uid).remove().catch(()=>{});
     const myQueueRef=fbDb.ref('matchmaking/queue/'+user.uid);
@@ -493,7 +497,7 @@ $('randommatch').onclick=beginRandomMatch;
 $('cancelqueue').onclick=async()=>{
   const uid=queueUid;stopMatchmaking();
   if(uid&&fbDb)await fbDb.ref('matchmaking/queue/'+uid).remove().catch(()=>{});
-  $('matchstatus').textContent='Rakip arama iptal edildi.';
+  $('matchstatus').textContent='Arama iptal edildi.';
 };
 async function showLeagueProfile(){
   const panel=$('leaguepanel');$('online').classList.add('hide');panel.classList.remove('hide');
@@ -510,46 +514,25 @@ async function showLeagueProfile(){
       (league===1?'<div style="color:#ffd24a;font-size:24px">👑 ALTIN TAÇ ÖDÜLÜ KAZANILDI!</div>':'<div>1. Lig ödülü: 👑 Altın Taç</div>');
   }catch(e){$('leagueprofile').textContent=e.message||'Profil yüklenemedi.'}
 }
-async function applyLeagueResult(room,g){
-  if(!activeRoomRef||!fbUser||g.leagueApplied)return;
-  const claim=await activeRoomRef.child('game/leagueApplied').transaction(v=>v?undefined:true,null,false);
-  if(!claim.committed)return;
-  const hostWin=g.hostScore>g.guestScore,guestWin=g.guestScore>g.hostScore;
-  const entries=[
-    {uid:g.hostUid,win:hostWin,goals:g.hostScore,saves:5-g.guestScore},
-    {uid:g.guestUid,win:guestWin,goals:g.guestScore,saves:5-g.hostScore}
-  ];
-  await Promise.all(entries.map(x=>fbDb.ref('playerProfiles/'+x.uid).transaction(p=>{
-    p=p||{points:0,wins:0,losses:0,matches:0,goals:0,saves:0,bestLeague:10};
-    p.matches=(p.matches||0)+1;p.goals=(p.goals||0)+x.goals;p.saves=(p.saves||0)+Math.max(0,x.saves);
-    if(x.win){p.wins=(p.wins||0)+1;p.points=(p.points||0)+3}
-    else if(!hostWin&&!guestWin){p.draws=(p.draws||0)+1}
-    else p.losses=(p.losses||0)+1;
-    const league=leagueForPoints(p.points||0);p.league=league;p.bestLeague=Math.min(p.bestLeague||10,league);
-    if(league===1)p.crown=true;
-    return p;
-  },null,false)));
-}
 function openOnline(){
   $('menu').classList.add('hide');
   $('online').classList.remove('hide');
-  $('onlinestatus').textContent='Firebase bağlantısı hazırlanıyor...';
+  $('onlinestatus').textContent='Bağlanıyor...';
   ensureOnlineLogin().then(()=> {
-    $('onlinestatus').textContent='Online bağlantı hazır. Rakip bulmak için Rastgele rakip bul butonuna bas.';
+    $('onlinestatus').textContent='Online bağlantı hazır.';
   }).catch(showOnlineError);
 }
 function closeOnline(){
+  clearOnlineShotTimer();
   if(queueUid&&fbDb)fbDb.ref('matchmaking/queue/'+queueUid).remove().catch(()=>{});
   stopMatchmaking();
   stopRoomListener();
+  onlineMatch=false;
   $('online').classList.add('hide');
   $('menu').classList.remove('hide');
 }
 $('onl').onclick=openOnline;
 $('onlineback').onclick=closeOnline;
-
-let onlineShotTimer=null;
-function clearOnlineShotTimer(){if(onlineShotTimer){clearTimeout(onlineShotTimer);onlineShotTimer=null}}
 
 function onlineStart(code,room){
   clearOnlineShotTimer();
@@ -565,7 +548,7 @@ function onlineStart(code,room){
 function syncOnlineGame(code,room){
   const g=room.game;if(!g||!fbUser)return;
   onlineMatch=true;onlineRoomCode=code;onlineTurnUid=g.turnUid||'';
-  const isHost=room.host&&room.host.uid===fbUser.uid;
+  const isHost=room.host&&fbUser&&room.host.uid===fbUser.uid;
   pi=isHost?Number(room.host.team??sel[0]):Number((room.guest&&room.guest.team)??sel[0]);
   oi=isHost?Number((room.guest&&room.guest.team)??sel[1]):Number(room.host.team??sel[1]);
   const myScore=Number(isHost?g.hostScore:g.guestScore)||0;
@@ -577,10 +560,11 @@ function syncOnlineGame(code,room){
   if(g.lastResult && g.lastResult.id!==onlineAppliedResult){
     onlineAppliedResult=g.lastResult.id;
     const iShot=g.lastResult.shooterUid===fbUser.uid;
-    toast((g.lastResult.goal?'⚽ GOL! ':'🧤 KURTARIŞ! ')+(iShot?'Senin atışın':'Rakibin atışı'));
+    toast((g.lastResult.goal?'⚽ GOL! ':'🧤 KURTARIŞ! ')+(iShot?'Sen':'Rakip'));
   }
 
-  if(g.status==='finished' || (Number(g.shots)>=10 && g.hostScore!==g.guestScore)){
+  const isFinished = g.status==='finished' || (Number(g.shots)>=10 && g.shots%2===0 && g.hostScore!==g.guestScore) || Number(g.shots)>=20;
+  if(isFinished){
     clearOnlineShotTimer();
     onlineMatch=false;st='end';fly=0;kick=null;
     const won=myScore>oppScore;
@@ -599,16 +583,18 @@ function syncOnlineGame(code,room){
   }
 
   const turnKey=(g.turnUid||'')+':'+(g.shots||0);
-  if(!shot && g.turnUid===fbUser.uid && onlineLastTurn!==turnKey){
-    onlineLastTurn=turnKey;
-    clearOnlineShotTimer();
-    cpuShot=0;
-    reset();
-    hud();
-    st='aim';
-    msg('ŞUT SIRASI SENDE!','#c8ff2e');
-    setTimeout(()=>{if(st==='aim'&&!kick&&!fly)msg('')},1200);
-    $('hint').textContent='SENİN ATIŞ SIRAN! Ekrana basılı tut, nişan al ve bırak.';
+  if(!shot && g.turnUid===fbUser.uid){
+    if(onlineLastTurn!==turnKey || st==='waiting'){
+      onlineLastTurn=turnKey;
+      clearOnlineShotTimer();
+      cpuShot=0;
+      reset();
+      hud();
+      st='aim';
+      msg('ŞUT SENDE!','#c8ff2e');
+      setTimeout(()=>{if(st==='aim'&&!kick&&!fly)msg('')},650);
+      $('hint').textContent='Basılı tut, nişan al ve bırak.';
+    }
   }else if(g.turnUid!==fbUser.uid && (!shot || shot.shooterUid===fbUser.uid)){
     $('pw').style.display='none';$('rt').style.display='none';
     if(onlineLastTurn!==turnKey){
@@ -616,26 +602,10 @@ function syncOnlineGame(code,room){
       clearOnlineShotTimer();
       reset();hud();st='waiting';
       msg('RAKİP VURUYOR...','#6ec1ff');
-      $('hint').textContent='Rakibin şut çekmesi bekleniyor...';
+      $('hint').textContent='Rakip atış yapıyor...';
     }else if(st==='fly' && !fly){
       st='waiting';
     }
-  }
-
-  if(st==='waiting' && !onlineShotTimer){
-    onlineShotTimer=setTimeout(()=>{
-      onlineShotTimer=null;
-      if(!onlineMatch || st!=='waiting' || !activeRoomRef || !fbUser) return;
-      activeRoomRef.child('game').transaction(cur=>{
-        if(!cur || cur.status==='finished') return cur;
-        cur.shots=(cur.shots||0)+1;
-        cur.currentShot=null;
-        if(cur.shots>=10 && cur.hostScore!==cur.guestScore) cur.status='finished';
-        else if(cur.shots>=14) cur.status='finished';
-        else cur.turnUid=cur.turnUid===cur.hostUid?cur.guestUid:cur.hostUid;
-        return cur;
-      },null,false);
-    },4500);
   }
 }
 
@@ -649,36 +619,44 @@ function receiveOnlineShot(shot){
   setKit(TEAMS[oi][1],TEAMS[oi][2]);
   st='gk';
   msg('KALECİSİN!','#6ec1ff');
-  $('hint').textContent='Rakip geliyor! Parmağını sağa-sola veya yukarı kaydırarak kurtarış yap.';
+  $('hint').textContent='Kaydırarak kurtar!';
   onlineShotTimer=setTimeout(()=>{
+    onlineShotTimer=null;
     msg('');
-    kick={t:0,tx:Number(shot.tx)||0,ty:Number(shot.ty)||1,pw:Number(shot.pw)||.65,done:0};
+    kick={t:0,tx:Number(shot.tx)||0,ty:Number(shot.ty)||1,pw:Number(shot.pw)||.72,done:0};
     st='kick';
-  },450);
+  },220);
+}
+
+async function advanceOnlineGame(goalMade, shotId){
+  if(!activeRoomRef||!fbUser)return;
+  const idToUse=shotId||onlineSeenShot||('shot_'+Date.now());
+  try{
+    await activeRoomRef.child('game').transaction(g=>{
+      if(!g)return g;
+      if(g.lastResolvedId && g.lastResolvedId===idToUse && !g.currentShot)return g;
+      const shooter=(g.currentShot && g.currentShot.shooterUid) || (g.turnUid===g.hostUid?g.guestUid:g.hostUid);
+      if(typeof goalMade==='boolean'){
+        if(shooter===g.hostUid)g.hostScore=(g.hostScore||0)+(goalMade?1:0);
+        else g.guestScore=(g.guestScore||0)+(goalMade?1:0);
+      }
+      g.shots=(g.shots||0)+1;
+      g.lastResolvedId=idToUse;
+      g.lastResult={id:idToUse,shooterUid:shooter,goal:!!goalMade};
+      g.currentShot=null;
+      const tiedAfterFull=(g.shots>=10 && g.shots%2===0 && g.hostScore===g.guestScore);
+      if((g.shots>=10 && g.shots%2===0 && !tiedAfterFull) || g.shots>=20)g.status='finished';
+      else {g.status='playing';g.turnUid=g.turnUid===g.hostUid?g.guestUid:g.hostUid;}
+      return g;
+    },null,false);
+  }catch(e){console.error('Online güncelleme hatası',e)}
 }
 
 async function publishOnlineResult(result){
   if(!onlineMatch||!activeRoomRef||!fbUser)return;
-  const shotId=onlineSeenShot||(activeRoomRef && 'shot_'+Date.now());
-  try{
-    await activeRoomRef.child('game').transaction(g=>{
-      if(!g || g.status==='finished')return g;
-      if(g.lastResolvedId && shotId && g.lastResolvedId===shotId)return g;
-      const goalMade=result==='goal';
-      const shooter=(g.currentShot && g.currentShot.shooterUid) || (g.turnUid===g.hostUid?g.guestUid:g.hostUid);
-      if(shooter===g.hostUid)g.hostScore=(g.hostScore||0)+(goalMade?1:0);
-      else g.guestScore=(g.guestScore||0)+(goalMade?1:0);
-      g.shots=(g.shots||0)+1;
-      if(shotId)g.lastResolvedId=shotId;
-      g.lastResult={id:shotId||String(Date.now()),shooterUid:shooter,goal:goalMade,result};
-      g.currentShot=null;
-      if(g.shots>=10 && g.hostScore!==g.guestScore)g.status='finished';
-      else if(g.shots>=14)g.status='finished';
-      else g.turnUid=g.turnUid===g.hostUid?g.guestUid:g.hostUid;
-      return g;
-    },null,false);
-  }catch(e){console.error('Online sonuç gönderilemedi',e);toast('Sonuç gönderilemedi. Bağlantıyı kontrol et.')}
+  await advanceOnlineGame(result==='goal', onlineSeenShot);
 }
+
 function makeRoomCode(){
   const chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code='';
@@ -690,14 +668,14 @@ function watchRoom(code){
   activeRoomRef=fbDb.ref('rooms/'+code);
   roomListener=snap=>{
     if(!snap.exists()){
-      $('onlinestatus').textContent='Oda artık bulunamıyor.';
+      $('onlinestatus').textContent='Oda bulunamadı.';
       return;
     }
     const room=snap.val();
     const hostName=(room.host&&room.host.name)||'Oyuncu 1';
-    const guestName=(room.guest&&room.guest.name)||'Henüz katılan yok';
+    const guestName=(room.guest&&room.guest.name)||'Bekleniyor...';
     const game=room.game||null;
-    $('onlinestatus').innerHTML='<b style="font-size:24px">ODA: '+code+'</b><br>1. Oyuncu: '+hostName+'<br>2. Oyuncu: '+guestName+'<br><br>'+(room.guest?'İki oyuncu da odada!':'Arkadaşının katılması bekleniyor...')+(game&&game.status==='playing'?'<br><b>SKOR: '+game.hostScore+' - '+game.guestScore+'</b><br>Atış: '+game.shots+'/10':'');
+    $('onlinestatus').innerHTML='<b style="font-size:24px">ODA: '+code+'</b><br>1. Oyuncu: '+hostName+'<br>2. Oyuncu: '+guestName+'<br><br>'+(room.guest?'İki oyuncu da odada!':'Arkadaşının katılması bekleniyor...')+(game&&game.status==='playing'?'<br><b>SKOR: '+game.hostScore+' - '+game.guestScore+'</b><br>Atış: '+game.shots:'');
     $('startroom').classList.toggle('hide',!(room.guest && fbUser && room.host && room.host.uid===fbUser.uid && (!game || game.status!=='playing')));
     if(game && game.status==='playing'){
       if(!onlineMatch || onlineRoomCode!==code) onlineStart(code,room);
@@ -730,50 +708,48 @@ $('mkroom').onclick=async()=>{
       });
       created=true;
     }
-    if(!created) throw new Error('Şu anda boş oda kodu üretilemedi. Tekrar dene.');
+    if(!created) throw new Error('Oda kodu üretilemedi.');
     $('roomcode').value=code;
     watchRoom(code);
     if(navigator.clipboard&&navigator.clipboard.writeText){
       navigator.clipboard.writeText(code).then(()=>toast('Oda kodu kopyalandı')).catch(()=>{});
     }
   }catch(err){showOnlineError(err)}
-  finally{btn.disabled=false;btn.textContent='➕ Oda oluştur'}
+  finally{btn.disabled=false;btn.textContent='➕ Oda oluştur (Arkadaşla VS)'}
 };
 $('joinroom').onclick=async()=>{
   const code=$('roomcode').value.trim().toUpperCase();
   if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){
-    $('onlinestatus').textContent='Lütfen 6 karakterli geçerli bir oda kodu gir.';
+    $('onlinestatus').textContent='6 karakterli oda kodu gir.';
     return;
   }
-  const btn=$('joinroom'); btn.disabled=true; btn.textContent='Odaya bağlanıyor...';
+  const btn=$('joinroom'); btn.disabled=true; btn.textContent='Katılınıyor...';
   try{
     const user=await ensureOnlineLogin();
     const ref=fbDb.ref('rooms/'+code);
     const snap=await ref.get();
-    if(!snap.exists()) throw new Error('Bu kodla bir oda bulunamadı.');
+    if(!snap.exists()) throw new Error('Oda bulunamadı.');
     const room=snap.val();
-    if(room.host&&room.host.uid===user.uid){
-      watchRoom(code);
-    }else if(room.guest&&room.guest.uid===user.uid){
+    if((room.host&&room.host.uid===user.uid)||(room.guest&&room.guest.uid===user.uid)){
       watchRoom(code);
     }else if(room.guest&&room.guest.uid){
-      throw new Error('Bu oda dolu. Başka bir oda kodu dene.');
+      throw new Error('Oda dolu.');
     }else{
       await ref.child('guest').set({uid:user.uid,name:(LK&&LK.name)||'Oyuncu 2',team:sel[0]});
       watchRoom(code);
     }
   }catch(err){showOnlineError(err)}
-  finally{btn.disabled=false;btn.textContent='Odaya katıl'}
+  finally{btn.disabled=false;btn.textContent='🚪 Odaya katıl'}
 };
 
 $('startroom').onclick=async()=>{
   try{
     const user=await ensureOnlineLogin(),roomSnap=await fbDb.ref('rooms/'+(activeRoomRef?activeRoomRef.key:'')).get();
     if(!roomSnap.exists())throw new Error('Oda bulunamadı.');
-    const room=roomSnap.val();if(!room.guest)throw new Error('Önce arkadaşının katılmasını bekle.');
+    const room=roomSnap.val();if(!room.guest)throw new Error('Rakip bekleniyor.');
     const game={status:'playing',hostUid:room.host.uid,guestUid:room.guest.uid,turnUid:room.host.uid,hostScore:0,guestScore:0,shots:0,currentShot:null,lastResult:null};
     await activeRoomRef.child('game').set(game);onlineStart(activeRoomRef.key, Object.assign({},room,{game}));
-  }catch(e){$('onlinestatus').textContent=e.message||'Maç başlatılamadı.'}
+  }catch(e){$('onlinestatus').textContent=e.message||'Başlatılamadı.'}
 };
 let activeLeagueRef=null, leagueListener=null, activeLeagueCode='';
 function stopLeagueWatch(){if(activeLeagueRef&&leagueListener)activeLeagueRef.off('value',leagueListener);leagueListener=null;}
@@ -786,21 +762,19 @@ function renderLeague(code,data){
   else {
     const bracket=data.bracket||[];
     html+='<b>ÇEYREK FİNALLER</b><br>'+(bracket.slice(0,4).map((m,i)=>(i+1)+'. '+m[0]+' ⚽ '+m[1]).join('<br>'));
-    html+='<br><br><b>YARI FİNAL</b><br>ÇF 1 galibi – ÇF 2 galibi<br>ÇF 3 galibi – ÇF 4 galibi<br><br><b>FİNAL</b><br>Yarı final galipleri';
-    html+='<br><br>8 oyuncu tamamlandı! Eşleşmeler oluşturuldu.';
   }
   $('leaguestatus').innerHTML=html;
 }
-function watchLeague(code){stopLeagueWatch();activeLeagueCode=code;activeLeagueRef=fbDb.ref('leagues/'+code);leagueListener=snap=>{if(!snap.exists()){$('leaguestatus').textContent='Turnuva bulunamadı.';return}renderLeague(code,snap.val())};activeLeagueRef.on('value',leagueListener,err=>{$('leaguestatus').textContent=err.message||'Turnuva bağlantı hatası.'});}
+function watchLeague(code){stopLeagueWatch();activeLeagueCode=code;activeLeagueRef=fbDb.ref('leagues/'+code);leagueListener=snap=>{if(!snap.exists()){$('leaguestatus').textContent='Turnuva bulunamadı.';return}renderLeague(code,snap.val())};activeLeagueRef.on('value',leagueListener,err=>{$('leaguestatus').textContent=err.message||'Bağlantı hatası.'});}
 $('league').onclick=showLeagueProfile;
 $('leagueback').onclick=()=>{stopLeagueWatch();$('leaguepanel').classList.add('hide');$('online').classList.remove('hide')};
-$('createleague').onclick=async()=>{const b=$('createleague');b.disabled=true;try{const u=await ensureOnlineLogin();let code='',ok=false;for(let i=0;i<8&&!ok;i++){code=leagueCode();const ref=fbDb.ref('leagues/'+code);const snap=await ref.get();if(snap.exists())continue;const players={};players[u.uid]={uid:u.uid,name:(LK&&LK.name)||'Oyuncu 1',team:sel[0],joinedAt:firebase.database.ServerValue.TIMESTAMP};await ref.set({hostUid:u.uid,status:'waiting',players,createdAt:firebase.database.ServerValue.TIMESTAMP});ok=true}if(!ok)throw new Error('Turnuva kodu oluşturulamadı.');$('leaguecode').value=code;watchLeague(code);toast('Turnuva oluşturuldu: '+code)}catch(e){$('leaguestatus').textContent=e.message||'Hata oluştu.'}finally{b.disabled=false}};
-$('joinleague').onclick=async()=>{const code=$('leaguecode').value.trim().toUpperCase();if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){$('leaguestatus').textContent='6 karakterli geçerli kod gir.';return}const b=$('joinleague');b.disabled=true;try{const u=await ensureOnlineLogin(),ref=fbDb.ref('leagues/'+code);let joined=false;await ref.transaction(data=>{if(!data||!data.players)return;const players=data.players||{};if(players[u.uid]){joined=true;return data}if(Object.keys(players).length>=8)return;players[u.uid]={uid:u.uid,name:'Oyuncu '+(Object.keys(players).length+1),team:sel[0],joinedAt:Date.now()};data.players=players;if(Object.keys(players).length===8){const list=Object.values(players).map(x=>x.name);for(let i=list.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]]}data.bracket=Array.from({length:4},(_,i)=>[list[i*2],list[i*2+1]]);data.status='bracket_ready'}joined=true;return data},null,false);const snap=await ref.get();if(!snap.exists())throw new Error('Turnuva bulunamadı.');if(Object.keys(snap.val().players||{}).length>=8&&!snap.val().players[u.uid])throw new Error('Turnuva dolu.');watchLeague(code)}catch(e){$('leaguestatus').textContent=e.message||'Katılım başarısız.'}finally{b.disabled=false}};
+$('createleague').onclick=async()=>{const b=$('createleague');b.disabled=true;try{const u=await ensureOnlineLogin();let code='',ok=false;for(let i=0;i<8&&!ok;i++){code=leagueCode();const ref=fbDb.ref('leagues/'+code);const snap=await ref.get();if(snap.exists())continue;const players={};players[u.uid]={uid:u.uid,name:(LK&&LK.name)||'Oyuncu 1',team:sel[0],joinedAt:firebase.database.ServerValue.TIMESTAMP};await ref.set({hostUid:u.uid,status:'waiting',players,createdAt:firebase.database.ServerValue.TIMESTAMP});ok=true}if(!ok)throw new Error('Kod oluşturulamadı.');$('leaguecode').value=code;watchLeague(code)}catch(e){$('leaguestatus').textContent=e.message||'Hata oluştu.'}finally{b.disabled=false}};
+$('joinleague').onclick=async()=>{const code=$('leaguecode').value.trim().toUpperCase();if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){$('leaguestatus').textContent='6 karakterli kod gir.';return}const b=$('joinleague');b.disabled=true;try{const u=await ensureOnlineLogin(),ref=fbDb.ref('leagues/'+code);await ref.transaction(data=>{if(!data||!data.players)return;const players=data.players||{};if(players[u.uid])return data;if(Object.keys(players).length>=8)return;players[u.uid]={uid:u.uid,name:'Oyuncu '+(Object.keys(players).length+1),team:sel[0],joinedAt:Date.now()};data.players=players;return data},null,false);watchLeague(code)}catch(e){$('leaguestatus').textContent=e.message||'Katılım başarısız.'}finally{b.disabled=false}};
 
 function start(){pi=sel[0];oi=mode?ord[rd2]:sel[1];dif=mode?rd2:0;P=[];Q=[];pS=cS=n=0;tor.material.color.set(0x1fb85a);hud();$('menu').classList.add('hide');$('end').classList.add('hide');reset()}
 $('go').onclick=()=>{initAudio();mode=0;start()};$('cr').onclick=()=>{initAudio();mode=1;rd2=0;ord=TEAMS.map((t,i)=>i).filter(i=>i!=sel[0]).sort(()=>Math.random()-.5).slice(0,4);start()};$('nx').onclick=()=>{rd2++;start()};$('again').onclick=()=>{$('end').classList.add('hide');$('menu').classList.remove('hide');ci();uncup()};
 function shoot(tx,ty,pw,cpu){const s=.1+(pw-.35)*.75,g=()=>(Math.random()+Math.random()+Math.random()-1.5)*1.6;tx+=g()*s;ty+=g()*s*.6;
-const T=.6+(1-pw)*.5;bv.set(tx/T,(ty-.13+4.905*T*T)/T,(-.1-11)/T);held=0;fly=1;st='fly';$('hint').textContent='';
+const T=.38+(1-pw)*.28;bv.set(tx/T,(ty-.13+4.905*T*T)/T,(-.1-11)/T);held=0;fly=1;st='fly';$('hint').textContent='';
 const rd=Math.random()<.3+.1*dif,side=rd?(Math.abs(tx)<1.3?0:Math.sign(tx)):[-1,0,1][Math.random()*3|0],lv=rd?(ty>1.65?2:ty>.9?1:0):Math.random()*3|0,hi=lv==2;
 if(!cpu)kd={side,hi,mid:lv==1,t:0,e:0,tx:side*2.6,ty:[.6,1.25,1.9][lv]};else if(pend){kd=pend;pend=null}thump(110,.16)}
 function resolve(){const p=bm.position,x=p.x,y=p.y,e=kd?kd.e:0,sd=kd?kd.side:0;
@@ -821,31 +795,14 @@ setTimeout(()=>{
     if(cpuShot){
       publishOnlineResult(r);
     }else{
-      $('hint').textContent='Sıra güncelleniyor...';
       st='waiting';
-      setTimeout(()=>{
-        if(onlineMatch && st==='waiting' && activeRoomRef && fbUser){
-          activeRoomRef.child('game').transaction(g=>{
-            if(!g || g.status==='finished') return g;
-            if(g.lastResolvedId === onlineSeenShot) return g;
-            const goalMade = r==='goal';
-            if(g.currentShot && g.currentShot.shooterUid===g.hostUid) g.hostScore=(g.hostScore||0)+(goalMade?1:0);
-            else if(g.currentShot) g.guestScore=(g.guestScore||0)+(goalMade?1:0);
-            g.shots=(g.shots||0)+1;
-            g.lastResolvedId=onlineSeenShot;
-            g.currentShot=null;
-            if(g.shots>=10 && g.hostScore!==g.guestScore) g.status='finished';
-            else if(g.shots>=14) g.status='finished';
-            else g.turnUid=g.turnUid===g.hostUid?g.guestUid:g.hostUid;
-            return g;
-          },null,false);
-        }
-      },1400);
+      $('hint').textContent='';
+      advanceOnlineGame(r==='goal', onlineSeenShot);
     }
     return;
   }
   if(cpuShot){Q.push(r=='goal');cS+=r=='goal';hud();next();return}P.push(r=='goal');pS+=r=='goal';hud();startCpu()
-},1200)}
+},450)}
 function startKick(a,b,w){
  if(onlineMatch){
    if(!fbUser||onlineTurnUid!==fbUser.uid){toast('Atış sırası sende değil.');return}
@@ -871,7 +828,7 @@ ach();if(mode&&w&&rd2==3){startCup();setTimeout(()=>$('end').classList.remove('h
 function step(dt){
 updateNet(dt);
 for(let i=dst.length-1;i>=0;i--){const m=dst[i],v=m.userData.v;m.position.x+=v[0]*dt;m.position.y+=v[1]*dt;m.position.z+=v[2]*dt;v[1]-=3*dt;m.material.opacity-=dt*1.1;if(m.material.opacity<=0){S.remove(m);dst.splice(i,1)}}
-if(kick){kick.t+=dt;const t=kick.t;Pl.position.z=13.9-1.7*Math.min(1,t/.34)-Math.min(.6,Math.max(0,t-.34)*1.5);Pl.rotation.x=-.22*Math.min(1,t/.3);const PA=Pl.userData.arms;if(PA&&t<.3){PA[0].rotation.x=-Math.sin(t*24)*.7;PA[1].rotation.x=Math.sin(t*24)*.7}legL.rotation.x=t<.3?Math.sin(t*24)*.7:0;legR.rotation.x=t<.18?-.9*t/.18:-.9+2.2*Math.min(1,(t-.18)/.12);if(t>.3&&!kick.done){kick.done=1;shoot(kick.tx,kick.ty,kick.pw,cpuShot)}if(t>1)kick=null}
+if(kick){kick.t+=dt;const t=kick.t;Pl.position.z=13.9-1.7*Math.min(1,t/.34)-Math.min(.6,Math.max(0,t-.34)*1.5);Pl.rotation.x=-.22*Math.min(1,t/.3);const PA=Pl.userData.arms;if(PA&&t<.3){PA[0].rotation.x=-Math.sin(t*24)*.7;PA[1].rotation.x=Math.sin(t*24)*.7}legL.rotation.x=t<.3?Math.sin(t*24)*.7:0;legR.rotation.x=t<.18?-.9*t/.18:-.9+2.2*Math.min(1,(t-.18)/.12);if(t>.12&&!kick.done){kick.done=1;shoot(kick.tx,kick.ty,kick.pw,cpuShot)}if(t>1)kick=null}
 if(kd){kd.t+=dt;const u=Math.min(1,Math.max(0,(kd.t-.14)/.42)),s0=u*u*(3-2*u),rc=Math.min(1,Math.max(0,(kd.t-1.3)/.7)),s=s0*(1-rc*rc*(3-2*rc));const f=kd.side?(kd.hi?.95:kd.mid?1.2:1.45)*s:0,cx=kd.tx*s,cy=1+(kd.ty-1)*s;K.rotation.z=-kd.side*f;K.position.x=cx-kd.side*Math.sin(f);K.position.y=(kd.side?cy-Math.cos(f):((kd.hi||kd.mid)?cy-1:0));const pr=Math.min(1,kd.t/.18)*(1-Math.min(1,s0*3));K.scale.y=((!kd.side&&!kd.hi&&!kd.mid)?1-.4*s:1)-.08*pr;const L=K.userData.legs;if(L){L[0].rotation.set(.1+.6*s,0,-.24-.2*s);L[1].rotation.set(.1-.6*s,0,.24+.2*s)}kd.e=s0;const A=K.userData.arms,tg=(kd.side||kd.hi)?2.8:1.3;if(A)A.forEach((a,i)=>{a.rotation.z=(i?1:-1)*(.75+(tg-.75)*s);a.userData.el.rotation.x=-.9*(1-s)});if(s>.85&&kd.side&&!kd.dust){kd.dust=1;puff(K.position.x)}}
 if(!fly)return;if(held){K.updateMatrixWorld(true);const A=K.userData.arms,h0=A[0].userData.el.localToWorld(new THREE.Vector3(0,-.3,0)),h1=A[1].userData.el.localToWorld(new THREE.Vector3(0,-.3,0));bm.position.set((h0.x+h1.x)/2,(h0.y+h1.y)/2,Math.max(.1,(h0.z+h1.z)/2)+.12);return}const p=bm.position;bv.y-=9.81*dt;bv.multiplyScalar(1-.05*dt);p.addScaledVector(bv,dt);bm.rotation.x-=bv.z*dt*2;bm.rotation.z+=bv.x*dt*2;
 if(p.y<.13){p.y=.13;bv.y*=-.55;bv.x*=.92;bv.z*=.92}
