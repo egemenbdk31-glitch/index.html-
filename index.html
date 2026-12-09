@@ -62,6 +62,15 @@ button:focus-visible,select:focus-visible{outline:3px solid #fff;outline-offset:
   <button id="onlineback" style="background:#30394f;color:white">← Ana menü</button>
 </div>
 
+<div class="ov hide" id="leaguepanel">
+  <h1>🏆 8 KİŞİLİK ONLINE TURNUVA</h1>
+  <div class="pk" style="text-align:center">Bir turnuva oluştur veya oda koduyla katıl</div>
+  <button id="createleague">➕ Turnuva oluştur</button>
+  <input id="leaguecode" maxlength="6" placeholder="6 karakterli turnuva kodu" autocomplete="off" style="font:inherit;font-size:24px;text-align:center;letter-spacing:5px;text-transform:uppercase;width:min(320px,90%);padding:12px;border-radius:10px;background:#0e1630;color:white;border:2px solid #ffffff44">
+  <button id="joinleague" style="background:#18255a;color:white">Turnuvaya katıl</button>
+  <div id="leaguestatus" class="pk" style="text-align:center;color:#c8ff2e;font-size:18px"></div>
+  <button id="leagueback" style="background:#30394f;color:white">← Online merkeze dön</button>
+</div>
 <div class="ov hide" id="end"><h1 id="et"></h1><div id="es" style="font-size:26px"></div><button id="nx" class="hide">Sonraki tur</button><button id="again">Menüye dön</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
@@ -488,9 +497,27 @@ $('joinroom').onclick=async()=>{
   }catch(err){showOnlineError(err)}
   finally{btn.disabled=false;btn.textContent='Odaya katıl'}
 };
-$('league').onclick=()=>{
-  $('onlinestatus').innerHTML='<b>🏆 ONLINE LİG</b><br>Hedef: 8 oyuncu • Çeyrek final • Yarı final • Final<br><br>Önce 1’e 1 oda sistemini tamamlayıp test edeceğiz. Online lig sonraki aşamada eklenecek.';
-};
+let activeLeagueRef=null, leagueListener=null, activeLeagueCode='';
+function stopLeagueWatch(){if(activeLeagueRef&&leagueListener)activeLeagueRef.off('value',leagueListener);leagueListener=null;}
+function leagueCode(){return makeRoomCode();}
+function renderLeague(code,data){
+  const players=data&&data.players?Object.values(data.players):[];
+  const slots=Array.from({length:8},(_,i)=>players[i]?((i+1)+'. '+(players[i].name||'Oyuncu')):((i+1)+'. Boş'));
+  let html='<b style="font-size:25px">TURNUVA: '+code+'</b><br>'+slots.join('<br>')+'<br><br>';
+  if(players.length<8) html+='Oyuncu bekleniyor: '+players.length+'/8';
+  else {
+    const bracket=data.bracket||[];
+    html+='<b>ÇEYREK FİNALLER</b><br>'+(bracket.slice(0,4).map((m,i)=>(i+1)+'. '+m[0]+' ⚽ '+m[1]).join('<br>'));
+    html+='<br><br><b>YARI FİNAL</b><br>ÇF 1 galibi – ÇF 2 galibi<br>ÇF 3 galibi – ÇF 4 galibi<br><br><b>FİNAL</b><br>Yarı final galipleri';
+    html+='<br><br>8 oyuncu tamamlandı! Eşleşmeler oluşturuldu.';
+  }
+  $('leaguestatus').innerHTML=html;
+}
+function watchLeague(code){stopLeagueWatch();activeLeagueCode=code;activeLeagueRef=fbDb.ref('leagues/'+code);leagueListener=snap=>{if(!snap.exists()){$('leaguestatus').textContent='Turnuva bulunamadı.';return}renderLeague(code,snap.val())};activeLeagueRef.on('value',leagueListener,err=>{$('leaguestatus').textContent=err.message||'Turnuva bağlantı hatası.'});}
+$('league').onclick=()=>{$('online').classList.add('hide');$('leaguepanel').classList.remove('hide');$('leaguestatus').textContent='Firebase bağlantısı hazırlanıyor...';ensureOnlineLogin().then(()=>$('leaguestatus').textContent='Bağlandın! Turnuva oluşturabilir veya kodla katılabilirsin.').catch(e=>$('leaguestatus').textContent=e.message)};
+$('leagueback').onclick=()=>{stopLeagueWatch();$('leaguepanel').classList.add('hide');$('online').classList.remove('hide')};
+$('createleague').onclick=async()=>{const b=$('createleague');b.disabled=true;try{const u=await ensureOnlineLogin();let code='',ok=false;for(let i=0;i<8&&!ok;i++){code=leagueCode();const ref=fbDb.ref('leagues/'+code);const snap=await ref.get();if(snap.exists())continue;const players={};players[u.uid]={uid:u.uid,name:'Oyuncu 1',team:sel[0],joinedAt:firebase.database.ServerValue.TIMESTAMP};await ref.set({hostUid:u.uid,status:'waiting',players,createdAt:firebase.database.ServerValue.TIMESTAMP});ok=true}if(!ok)throw new Error('Turnuva kodu oluşturulamadı.');$('leaguecode').value=code;watchLeague(code);toast('Turnuva oluşturuldu: '+code)}catch(e){$('leaguestatus').textContent=e.message||'Hata oluştu.'}finally{b.disabled=false}};
+$('joinleague').onclick=async()=>{const code=$('leaguecode').value.trim().toUpperCase();if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){$('leaguestatus').textContent='6 karakterli geçerli kod gir.';return}const b=$('joinleague');b.disabled=true;try{const u=await ensureOnlineLogin(),ref=fbDb.ref('leagues/'+code);let joined=false;await ref.transaction(data=>{if(!data||!data.players)return;const players=data.players||{};if(players[u.uid]){joined=true;return data}if(Object.keys(players).length>=8)return;players[u.uid]={uid:u.uid,name:'Oyuncu '+(Object.keys(players).length+1),team:sel[0],joinedAt:Date.now()};data.players=players;if(Object.keys(players).length===8){const list=Object.values(players).map(x=>x.name);for(let i=list.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]]}data.bracket=Array.from({length:4},(_,i)=>[list[i*2],list[i*2+1]]);data.status='bracket_ready'}joined=true;return data},{applyLocally:false});const snap=await ref.get();if(!snap.exists())throw new Error('Turnuva bulunamadı.');if(Object.keys(snap.val().players||{}).length>=8&&!snap.val().players[u.uid])throw new Error('Turnuva dolu.');watchLeague(code)}catch(e){$('leaguestatus').textContent=e.message||'Katılım başarısız.'}finally{b.disabled=false}};
 
 function start(){pi=sel[0];oi=mode?ord[rd2]:sel[1];dif=mode?rd2:0;P=[];Q=[];pS=cS=n=0;tor.material.color.set(0x1fb85a);hud();$('menu').classList.add('hide');$('end').classList.add('hide');reset()}
 $('go').onclick=()=>{initAudio();mode=0;start()};$('cr').onclick=()=>{initAudio();mode=1;rd2=0;ord=TEAMS.map((t,i)=>i).filter(i=>i!=sel[0]).sort(()=>Math.random()-.5).slice(0,4);start()};$('nx').onclick=()=>{rd2++;start()};$('again').onclick=()=>{$('end').classList.add('hide');$('menu').classList.remove('hide');ci();uncup()};
