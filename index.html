@@ -62,7 +62,7 @@ button:focus-visible,select:focus-visible{outline:3px solid #fff;outline-offset:
   <button id="league" style="background:#18255a;color:white">🏆 Ligim ve Profilim</button>
   <div id="onlinestatus" class="pk" style="text-align:center;color:#c8ff2e;font-size:19px"></div>
   <button id="startroom" class="hide">⚽ Maçı başlat</button>
-  <div class="pk" style="font-size:16px;opacity:.8">Firebase bağlantısı: anonim oyuncu girişi ve gerçek oda oluşturma/katılma. Bu aşama oda lobisini kurar; karşılıklı maç senkronizasyonu sonraki aşamadır.</div>
+  <div class="pk" style="font-size:16px;opacity:.8">Rastgele eşleşme: Aynı anda rakip arayan oyuncular otomatik olarak eşleştirilir. Eşleşme bulunana kadar bu ekranı açık tut.</div>
   <button id="onlineback" style="background:#30394f;color:white">← Ana menü</button>
 </div>
 
@@ -379,6 +379,7 @@ const firebaseConfig = {
 };
 let fbAuth=null, fbDb=null, fbUser=null, activeRoomRef=null, roomListener=null;
 let onlineReady=false;
+let queueUid=null, queueListener=null, matchPointerListener=null, queueActive=false, queueLock=false;
 let onlineMatch=false, onlineRoomCode='', onlineTurnUid='', onlineSeenShot='', onlineAppliedResult='', onlineLastTurn='';
 
 try {
@@ -388,7 +389,7 @@ try {
   fbAuth.onAuthStateChanged(user => {
     fbUser=user || null;
     onlineReady=!!user;
-    if (user && $('onlinestatus')) $('onlinestatus').textContent='Firebase bağlantısı hazır. Oda oluşturabilir veya kodla katılabilirsin.';
+    if (user && $('onlinestatus')) $('onlinestatus').textContent='Online bağlantı hazır. Rakip bulmak için Rastgele rakip bul butonuna bas.';
   });
 } catch(err) {
   console.error('Firebase başlatılamadı:', err);
@@ -424,14 +425,14 @@ function leagueForPoints(points){
 function stopMatchmaking(){
   if(queueListener&&fbDb)fbDb.ref('matchmaking/queue').off('value',queueListener);
   if(matchPointerListener&&fbDb&&queueUid)fbDb.ref('matchmaking/matches/'+queueUid).off('value',matchPointerListener);
-  queueListener=null;matchPointerListener=null;queueActive=false;
+  queueListener=null;matchPointerListener=null;queueActive=false;queueLock=false;
   $('cancelqueue').classList.add('hide');$('randommatch').disabled=false;
 }
 function shortHash(v){let h=2166136261;for(let i=0;i<v.length;i++){h^=v.charCodeAt(i);h=Math.imul(h,16777619)}return (h>>>0).toString(36).toUpperCase()}
 async function beginRandomMatch(){
   const btn=$('randommatch');btn.disabled=true;
   try{
-    const user=await ensureOnlineLogin();queueUid=user.uid;queueActive=true;
+    const user=await ensureOnlineLogin();queueUid=user.uid;queueActive=true;queueLock=false;
     $('matchstatus').textContent='Rakip aranıyor... Bu ekranı açık tut.';
     $('cancelqueue').classList.remove('hide');
     const myEntry={uid:user.uid,name:'Oyuncu',team:sel[0],createdAt:firebase.database.ServerValue.TIMESTAMP,clientTime:Date.now()};
@@ -519,7 +520,7 @@ function openOnline(){
   $('online').classList.remove('hide');
   $('onlinestatus').textContent='Firebase bağlantısı hazırlanıyor...';
   ensureOnlineLogin().then(()=> {
-    $('onlinestatus').textContent='Bağlandın! Oda oluşturabilir veya arkadaşının kodunu girebilirsin.';
+    $('onlinestatus').textContent='Online bağlantı hazır. Rakip bulmak için Rastgele rakip bul butonuna bas.';
   }).catch(showOnlineError);
 }
 function closeOnline(){
